@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Smoothify</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #f8f9fa; text-align: center; padding: 20px; }
+  h2 { margin-bottom: 10px; }
+  canvas { border-radius: 10px; margin-top: 15px; box-shadow: 0 0 5px rgba(0,0,0,0.3); max-width: 100%; cursor: crosshair; }
+  .controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 15px; }
+  .palette { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 20px; }
+  .color { width: 50px; height: 50px; border-radius: 6px; cursor: pointer; position: relative; box-shadow: 0 0 4px rgba(0,0,0,0.3); }
+  .color span { position: absolute; bottom: 3px; left: 3px; background: rgba(255,255,255,0.8); font-size: 10px; padding: 1px 3px; border-radius: 3px; }
+  button { background: #007bff; border: none; color: white; padding: 8px 14px; border-radius: 6px; cursor: pointer; }
+  button:hover { background: #0056b3; }
+  input[type="range"] { width: 150px; }
+  input[type="number"] { width: 60px; text-align: center; }
+</style>
+</head>
+<body>
+
+<h2>🎨 Smoothify</h2>
+
+<div class="controls">
+  <label>Jumlah Warna:
+    <input type="number" id="colorCount" value="16" min="2" max="64">
+  </label>
+  <label>Resize Width:
+    <input type="range" id="resizeWidth" min="400" max="1200" value="600">
+    <span id="widthValue">600px</span>
+  </label>
+  <input type="file" id="imageInput" accept="image/*">
+</div>
+
+<div class="controls">
+  <button id="smoothBtn">Smooth</button>
+  <button id="toggleViewBtn">Mode: Filled</button>
+  <button id="resetBtn">Reset</button>
+  <button id="downloadBtn">Download</button>
+</div>
+
+<canvas id="canvas"></canvas>
+<div class="palette" id="palette"></div>
+
+<script>
+const imageInput = document.getElementById('imageInput');
+const resizeWidth = document.getElementById('resizeWidth');
+const widthValue = document.getElementById('widthValue');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const paletteDiv = document.getElementById('palette');
+const smoothBtn = document.getElementById('smoothBtn');
+const resetBtn = document.getElementById('resetBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const toggleViewBtn = document.getElementById('toggleViewBtn');
+const colorCountInput = document.getElementById('colorCount');
+
+let img = new Image();
+let palette = [];
+let originalImageData = null;
+let viewMode = 'filled'; // or 'outline'
+
+resizeWidth.addEventListener('input', () => {
+  widthValue.textContent = resizeWidth.value + 'px';
+});
+
+imageInput.addEventListener('change', handleImageUpload);
+canvas.addEventListener('click', pickColorFromCanvas);
+smoothBtn.addEventListener('click', applySmoothing);
+resetBtn.addEventListener('click', resetImage);
+downloadBtn.addEventListener('click', downloadImage);
+toggleViewBtn.addEventListener('click', toggleViewMode);
+
+function handleImageUpload(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    img.onload = () => {
+      const ratio = img.height / img.width;
+      const targetWidth = Math.max(400, parseInt(resizeWidth.value));
+      const targetHeight = targetWidth * ratio;
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+      originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      extractPalette();
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function extractPalette() {
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const pixels = [];
+  for (let i = 0; i < data.length; i += 4) {
+    pixels.push([data[i], data[i+1], data[i+2]]);
+  }
+  palette = kmeans(pixels, parseInt(colorCountInput.value));
+  renderPalette();
+}
+
+function renderPalette() {
+  paletteDiv.innerHTML = '';
+  palette.forEach((c, idx) => {
+    const colorDiv = document.createElement('div');
+    const rgb = `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+    colorDiv.className = 'color';
+    colorDiv.style.background = rgb;
+    colorDiv.innerHTML = `<span>${rgb}</span>`;
+    colorDiv.addEventListener('click', () => {
+      palette.splice(idx, 1); // delete color
+      renderPalette();
+    });
+    paletteDiv.appendChild(colorDiv);
+  });
+}
+
+function pickColorFromCanvas(e) {
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  const pixel = ctx.getImageData(x, y, 1, 1).data;
+  palette.push([pixel[0], pixel[1], pixel[2]]);
+  renderPalette();
+}
+
+function resetImage() {
+  ctx.putImageData(originalImageData, 0, 0);
+}
+
+function downloadImage() {
+  const link = document.createElement('a');
+  link.download = 'output.png';
+  link.href = canvas.toDataURL();
+  link.click();
+}
+
+function toggleViewMode() {
+  viewMode = viewMode === 'filled' ? 'outline' : 'filled';
+  toggleViewBtn.textContent = `Mode: ${viewMode.charAt(0).toUpperCase() + viewMode.slice(1)}`;
+  if (viewMode === 'outline') drawOutline();
+  else applySmoothing(true); // redraw filled
+}
+
+function applySmoothing(skipBase=false) {
+  const imageData = skipBase ? ctx.getImageData(0, 0, canvas.width, canvas.height) : originalImageData;
+  const data = imageData.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const color = [data[i], data[i+1], data[i+2]];
+    const nearest = getNearestPaletteColor(color);
+    data[i] = nearest[0];
+    data[i+1] = nearest[1];
+    data[i+2] = nearest[2];
+  }
+  ctx.putImageData(imageData, 0, 0);
+}
+
+function drawOutline() {
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const data = imgData.data;
+  const outline = ctx.createImageData(canvas.width, canvas.height);
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const idx = (y * canvas.width + x) * 4;
+      const c = [data[idx], data[idx+1], data[idx+2]];
+      const rightIdx = idx + 4;
+      const bottomIdx = idx + canvas.width * 4;
+      if (rightIdx < data.length && bottomIdx < data.length) {
+        const diff = colorDiff(c, [data[rightIdx], data[rightIdx+1], data[rightIdx+2]]);
+        const diff2 = colorDiff(c, [data[bottomIdx], data[bottomIdx+1], data[bottomIdx+2]]);
+        const edge = (diff + diff2) > 60 ? 0 : 255;
+        outline.data[idx] = outline.data[idx+1] = outline.data[idx+2] = edge;
+        outline.data[idx+3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(outline, 0, 0);
+}
+
+function colorDiff(a, b) {
+  return Math.sqrt((a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2);
+}
+
+function getNearestPaletteColor(color) {
+  let minDist = Infinity;
+  let nearest = color;
+  for (const c of palette) {
+    const dist = colorDiff(color, c);
+    if (dist < minDist) { minDist = dist; nearest = c; }
+  }
+  return nearest;
+}
+
+function kmeans(pixels, k) {
+  const centroids = [];
+  for (let i = 0; i < k; i++) centroids.push(pixels[Math.floor(Math.random() * pixels.length)]);
+  for (let iter = 0; iter < 8; iter++) {
+    const clusters = Array.from({length:k},()=>[]);
+    for (const p of pixels) {
+      let minDist = Infinity, idx = 0;
+      for (let i = 0; i < k; i++) {
+        const d = colorDiff(p, centroids[i]);
+        if (d < minDist) { minDist = d; idx = i; }
+      }
+      clusters[idx].push(p);
+    }
+    for (let i = 0; i < k; i++) {
+      if (clusters[i].length === 0) continue;
+      const mean = [0,0,0];
+      for (const p of clusters[i]) {
+        mean[0]+=p[0]; mean[1]+=p[1]; mean[2]+=p[2];
+      }
+      centroids[i] = mean.map(x=>x/clusters[i].length);
+    }
+  }
+  return centroids.map(c=>c.map(v=>Math.round(v)));
+}
+</script>
+</body>
+</html>
